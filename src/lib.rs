@@ -1,5 +1,7 @@
 #! /usr/bin/env rustc
 use rand::distr::{Distribution, Uniform};
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 #[derive(Clone, Eq, PartialEq, Debug)]
 pub struct Dice(pub Vec<Token>);
@@ -17,8 +19,8 @@ pub enum Token {
 
 #[derive(Clone, Copy, Eq, PartialEq, PartialOrd, Debug)]
 pub enum Keep {
-    High(i64),
-    Low(i64),
+    High(usize),
+    Low(usize),
     All,
 }
 
@@ -113,25 +115,21 @@ impl Dice {
 
                 match keep {
                     Token::Keep(Keep::High(n)) => {
-                        let mut highs = vec![0; usize::try_from(*n).unwrap_or(1)];
+                        let mut highs = BinaryHeap::with_capacity(n.saturating_add(1));
                         for _ in 1..=val1 {
-                            let new_num = size.sample(&mut rng);
-                            let highs_index: Option<usize> =
-                                highs.iter().position(|&val| val < new_num);
-                            if let Some(val) = highs_index {
-                                let _ = std::mem::replace(&mut highs[val], new_num);
+                            highs.push(Reverse(size.sample(&mut rng)));
+                            if highs.len() > *n {
+                                highs.pop();
                             }
                         }
-                        output = highs.into_iter().sum();
+                        output = highs.into_iter().map(|n| n.0).sum();
                     }
                     Token::Keep(Keep::Low(n)) => {
-                        let mut lows = vec![val2; usize::try_from(*n).unwrap_or(1)];
+                        let mut lows = BinaryHeap::with_capacity(n.saturating_add(1));
                         for _ in 1..=val1 {
-                            let new_num = size.sample(&mut rng);
-                            let lows_index: Option<usize> =
-                                lows.iter().position(|&val| val > new_num);
-                            if let Some(val) = lows_index {
-                                let _ = std::mem::replace(&mut lows[val], new_num);
+                            lows.push(size.sample(&mut rng));
+                            if lows.len() > *n {
+                                lows.pop();
                             }
                         }
                         output = lows.into_iter().sum();
@@ -202,14 +200,14 @@ fn tokenize(input: &str) -> Vec<Token> {
                     .pop_if(|val| matches!(*val, Token::Value { .. }))
                     .unwrap_or(Token::None)
                 {
-                    Token::Value(n) => Token::Keep(Keep::High(n)),
+                    Token::Value(n) => Token::Keep(Keep::High(n.try_into().unwrap_or(1))),
                     _ => Token::Keep(Keep::High(1)),
                 },
                 'l' => match tokens
                     .pop_if(|val| matches!(*val, Token::Value { .. }))
                     .unwrap_or(Token::None)
                 {
-                    Token::Value(n) => Token::Keep(Keep::Low(n)),
+                    Token::Value(n) => Token::Keep(Keep::Low(n.try_into().unwrap_or(1))),
                     _ => Token::Keep(Keep::Low(1)),
                 },
                 'k' => {
