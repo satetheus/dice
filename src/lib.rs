@@ -37,10 +37,11 @@ impl TryFrom<&str> for Dice {
         for i in 0..tokens.len() {
             let next = tokens.get(i.saturating_add(1)).unwrap_or(&Token::None);
             match tokens.get(i).unwrap_or(&Token::None) {
-                Token::Operator(n, _)
-                    if matches!(next, Token::Operator(_, 2))
-                        | matches!(next, Token::CloseParenthesis)
-                        | matches!(next, Token::None) =>
+                Token::Operator(n, ops)
+                    if *ops >= 2
+                        && (matches!(next, Token::Operator(_, 2))
+                            | matches!(next, Token::CloseParenthesis)
+                            | matches!(next, Token::None)) =>
                 {
                     return Err(format!("Operator '{n}' cannot be followed by {next:?}"));
                 }
@@ -66,6 +67,14 @@ impl Dice {
                     let values = solve_stack.split_off(solve_stack.len().saturating_sub(*vals));
                     let val = if *n == 'd' {
                         Token::Value(Self::dice_operation(values, &keep).unwrap_or(0))
+                    } else if *n == 'h' {
+                        Token::Keep(Keep::High(
+                            usize::try_from(get_value(values.last(), 1)).unwrap_or(1),
+                        ))
+                    } else if *n == 'l' {
+                        Token::Keep(Keep::Low(
+                            usize::try_from(get_value(values.last(), 1)).unwrap_or(1),
+                        ))
                     } else {
                         Token::Value(Self::do_operation(values, *n).unwrap_or(0))
                     };
@@ -115,24 +124,24 @@ impl Dice {
 
                 match keep {
                     Token::Keep(Keep::High(n)) => {
-                        let mut highs = BinaryHeap::with_capacity(n.saturating_add(1));
+                        let mut keeps = BinaryHeap::with_capacity(n.saturating_add(1));
                         for _ in 1..=val1 {
-                            highs.push(Reverse(size.sample(&mut rng)));
-                            if highs.len() > *n {
-                                highs.pop();
+                            keeps.push(Reverse(size.sample(&mut rng)));
+                            if keeps.len() > *n {
+                                keeps.pop();
                             }
                         }
-                        output = highs.into_iter().map(|n| n.0).sum();
+                        output = keeps.into_iter().map(|n| n.0).sum();
                     }
                     Token::Keep(Keep::Low(n)) => {
-                        let mut lows = BinaryHeap::with_capacity(n.saturating_add(1));
+                        let mut keeps = BinaryHeap::with_capacity(n.saturating_add(1));
                         for _ in 1..=val1 {
-                            lows.push(size.sample(&mut rng));
-                            if lows.len() > *n {
-                                lows.pop();
+                            keeps.push(size.sample(&mut rng));
+                            if keeps.len() > *n {
+                                keeps.pop();
                             }
                         }
-                        output = lows.into_iter().sum();
+                        output = keeps.into_iter().sum();
                     }
                     _ => {
                         for _ in 1..=val1 {
@@ -196,20 +205,20 @@ fn tokenize(input: &str) -> Vec<Token> {
                     }),
                 '(' => Token::OpenParenthesis,
                 ')' => Token::CloseParenthesis,
-                'h' => match tokens
-                    .pop_if(|val| matches!(*val, Token::Value { .. }))
-                    .unwrap_or(Token::None)
-                {
-                    Token::Value(n) => Token::Keep(Keep::High(n.try_into().unwrap_or(1))),
-                    _ => Token::Keep(Keep::High(1)),
-                },
-                'l' => match tokens
-                    .pop_if(|val| matches!(*val, Token::Value { .. }))
-                    .unwrap_or(Token::None)
-                {
-                    Token::Value(n) => Token::Keep(Keep::Low(n.try_into().unwrap_or(1))),
-                    _ => Token::Keep(Keep::Low(1)),
-                },
+                'h' => {
+                    if *tokens.last().unwrap_or(&Token::None) == Token::None {
+                        Token::Keep(Keep::High(1))
+                    } else {
+                        Token::Operator(current_char, 1)
+                    }
+                }
+                'l' => {
+                    if *tokens.last().unwrap_or(&Token::None) == Token::None {
+                        Token::Keep(Keep::Low(1))
+                    } else {
+                        Token::Operator(current_char, 1)
+                    }
+                }
                 'k' => {
                     // This is skipped because drop notation will not be
                     // implemented & the 'k' char is just a separator between the
@@ -585,6 +594,19 @@ mod tests {
         assert!(
             *test_roll >= [Token::Value(1)].to_vec() && *test_roll <= [Token::Value(20)].to_vec()
         );
+
+        let test_dice = Dice::try_from("2d20k(1d4)h").unwrap();
+        let test_tokens = Dice(vec![
+            Token::Value(2),
+            Token::Value(20),
+            Token::Value(1),
+            Token::Value(4),
+            Token::Operator('d', 2),
+            Token::Operator('h', 1),
+            Token::Operator('d', 2),
+        ]);
+        assert_eq!(test_dice, test_tokens);
+        assert_eq!(test_dice.roll().len(), 1);
     }
 
     #[test]
