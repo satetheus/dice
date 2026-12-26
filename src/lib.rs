@@ -1,5 +1,7 @@
 #! /usr/bin/env rustc
 use rand::distr::{Distribution, Uniform};
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 #[derive(Clone, Eq, PartialEq, Debug)]
 pub struct Dice(pub Vec<Token>);
@@ -7,11 +9,19 @@ pub struct Dice(pub Vec<Token>);
 #[derive(Clone, Eq, PartialEq, PartialOrd, Debug)]
 pub enum Token {
     Value(i64),
-    Operator(char),
-    UnaryOp(char),
+    Operator(char, usize),
+    UnaryMod(char),
     OpenParenthesis,
     CloseParenthesis,
+    Keep(Keep),
     None,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, PartialOrd, Debug)]
+pub enum Keep {
+    High(usize),
+    Low(usize),
+    All,
 }
 
 impl TryFrom<&str> for Dice {
@@ -27,10 +37,11 @@ impl TryFrom<&str> for Dice {
         for i in 0..tokens.len() {
             let next = tokens.get(i.saturating_add(1)).unwrap_or(&Token::None);
             match tokens.get(i).unwrap_or(&Token::None) {
-                Token::Operator(n) | Token::UnaryOp(n)
-                    if matches!(next, Token::Operator(_))
-                        | matches!(next, Token::CloseParenthesis)
-                        | matches!(next, Token::None) =>
+                Token::Operator(n, ops)
+                    if *ops >= 2
+                        && (matches!(next, Token::Operator(_, 2))
+                            | matches!(next, Token::CloseParenthesis)
+                            | matches!(next, Token::None)) =>
                 {
                     return Err(format!("Operator '{n}' cannot be followed by {next:?}"));
                 }
@@ -48,22 +59,37 @@ impl Dice {
         let mut solve_stack: Vec<Token> = Vec::new();
 
         for token in &self.0 {
-            let solved_value = match token {
-                Token::Operator(n) => {
-                    let values = solve_stack.split_off(solve_stack.len().saturating_sub(2));
-                    Self::do_operation(values, *n).unwrap_or(0)
+            match token {
+                Token::Operator(n, vals) => {
+                    let keep = solve_stack
+                        .pop_if(|n| matches!(n, Token::Keep(_)))
+                        .unwrap_or(Token::Keep(Keep::All));
+                    let values = solve_stack.split_off(solve_stack.len().saturating_sub(*vals));
+                    let val = if *n == 'd' {
+                        Token::Value(Self::dice_operation(values, &keep).unwrap_or(0))
+                    } else if *n == 'h' {
+                        Token::Keep(Keep::High(
+                            usize::try_from(get_value(values.last(), 1)).unwrap_or(1),
+                        ))
+                    } else if *n == 'l' {
+                        Token::Keep(Keep::Low(
+                            usize::try_from(get_value(values.last(), 1)).unwrap_or(1),
+                        ))
+                    } else {
+                        Token::Value(Self::do_operation(values, *n).unwrap_or(0))
+                    };
+                    solve_stack.push(val);
                 }
-                Token::UnaryOp(n) => {
-                    let values = solve_stack.split_off(solve_stack.len().saturating_sub(1));
-                    Self::do_operation(values, *n).unwrap_or(0)
+                Token::Value(n) => {
+                    solve_stack.push(Token::Value(*n));
                 }
-                Token::Value(n) => *n,
+                Token::Keep(n) => {
+                    solve_stack.push(Token::Keep(*n));
+                }
                 other_token => {
                     println!("Invalid Token found: {other_token:?}");
-                    0
                 }
-            };
-            solve_stack.push(Token::Value(solved_value));
+            }
         }
 
         solve_stack
@@ -71,36 +97,63 @@ impl Dice {
 
     #[must_use]
     fn do_operation(mut values: Vec<Token>, operation: char) -> Option<i64> {
-        let val1_default = i64::from(operation == 'd');
         let val2 = get_value(values.pop().as_ref(), 0);
-        let val1 = get_value(values.pop().as_ref(), val1_default);
+        let val1 = get_value(values.pop().as_ref(), 0);
 
         match operation {
-            'd' => {
-                let mut rng = rand::rng();
-                let die_size = Uniform::new_inclusive(1, val2);
-                match die_size {
-                    Ok(size) => {
-                        let mut output: i64 = 0;
-
-                        for _ in 1..=val1 {
-                            output = overflow_op('+', output, size.sample(&mut rng));
-                        }
-
-                        Some(output)
-                    }
-                    Err(e) => {
-                        println!("Not a valid dice range: {e}");
-                        None
-                    }
-                }
-            }
             '*' => Some(overflow_op('*', val1, val2)),
             '/' => Some(overflow_op('/', val1, val2)),
             '+' => Some(overflow_op('+', val1, val2)),
             '-' => Some(overflow_op('-', val1, val2)),
             other => {
                 println!("unrecognized operation: {other}");
+                None
+            }
+        }
+    }
+
+    fn dice_operation(mut values: Vec<Token>, keep: &Token) -> Option<i64> {
+        let val2 = get_value(values.pop().as_ref(), 0);
+        let val1 = get_value(values.pop().as_ref(), 1);
+
+        let mut rng = rand::rng();
+        let die_size = Uniform::new_inclusive(1, val2);
+        match die_size {
+            Ok(size) => {
+                let mut output: i64 = 0;
+
+                match keep {
+                    Token::Keep(Keep::High(n)) => {
+                        let mut keeps = BinaryHeap::with_capacity(n.saturating_add(1));
+                        for _ in 1..=val1 {
+                            keeps.push(Reverse(size.sample(&mut rng)));
+                            if keeps.len() > *n {
+                                keeps.pop();
+                            }
+                        }
+                        output = keeps.into_iter().map(|n| n.0).sum();
+                    }
+                    Token::Keep(Keep::Low(n)) => {
+                        let mut keeps = BinaryHeap::with_capacity(n.saturating_add(1));
+                        for _ in 1..=val1 {
+                            keeps.push(size.sample(&mut rng));
+                            if keeps.len() > *n {
+                                keeps.pop();
+                            }
+                        }
+                        output = keeps.into_iter().sum();
+                    }
+                    _ => {
+                        for _ in 1..=val1 {
+                            output = overflow_op('+', output, size.sample(&mut rng));
+                        }
+                    }
+                }
+
+                Some(output)
+            }
+            Err(e) => {
+                println!("Not a valid dice range: {e}");
                 None
             }
         }
@@ -129,31 +182,54 @@ fn tokenize(input: &str) -> Vec<Token> {
     let mut tokens: Vec<Token> = Vec::new();
 
     while let Some(&current_char) = chars.peek() {
-        let new_token = match current_char {
-            '0'..='9' => {
-                let prev_digit = tokens.pop_if(|x| matches!(*x, Token::Value { .. }));
-                let new_digit = i64::from(current_char.to_digit(10).unwrap_or(0));
-                match prev_digit {
-                    Some(Token::Value(n)) => {
-                        Token::Value(overflow_op('+', overflow_op('*', 10, n), new_digit))
+        let new_token =
+            match current_char {
+                '0'..='9' => {
+                    let prev_digit = tokens.pop_if(|x| matches!(*x, Token::Value { .. }));
+                    let new_digit = i64::from(current_char.to_digit(10).unwrap_or(0));
+                    match prev_digit {
+                        Some(Token::Value(n)) => {
+                            Token::Value(overflow_op('+', overflow_op('*', 10, n), new_digit))
+                        }
+                        _ => Token::Value(new_digit),
                     }
-                    _ => Token::Value(new_digit),
                 }
-            }
-            '*' | '/' => Token::Operator(current_char),
-            'd' | '+' | '-' => tokens
-                .last()
-                .map_or(Token::UnaryOp(current_char), |op| match op {
-                    Token::Operator(_) | Token::OpenParenthesis => Token::UnaryOp(current_char),
-                    _ => Token::Operator(current_char),
-                }),
-            '(' => Token::OpenParenthesis,
-            ')' => Token::CloseParenthesis,
-            _ => {
-                println!("skipping character '{current_char}'");
-                Token::None
-            }
-        };
+                '*' | '/' => Token::Operator(current_char, 2),
+                'd' | '+' | '-' => tokens
+                    .last()
+                    .map_or(Token::Operator(current_char, 1), |op| match op {
+                        Token::Operator(_, _) | Token::OpenParenthesis => {
+                            Token::Operator(current_char, 1)
+                        }
+                        _ => Token::Operator(current_char, 2),
+                    }),
+                '(' => Token::OpenParenthesis,
+                ')' => Token::CloseParenthesis,
+                'h' => {
+                    if *tokens.last().unwrap_or(&Token::None) == Token::None {
+                        Token::Keep(Keep::High(1))
+                    } else {
+                        Token::Operator(current_char, 1)
+                    }
+                }
+                'l' => {
+                    if *tokens.last().unwrap_or(&Token::None) == Token::None {
+                        Token::Keep(Keep::Low(1))
+                    } else {
+                        Token::Operator(current_char, 1)
+                    }
+                }
+                'k' => {
+                    // This is skipped because drop notation will not be
+                    // implemented & the 'k' char is just a separator between the
+                    // second dice operand & the number to keep.
+                    Token::None
+                }
+                _ => {
+                    println!("skipping character '{current_char}'");
+                    Token::None
+                }
+            };
         tokens.push(new_token);
         chars.next();
     }
@@ -172,8 +248,8 @@ impl ShuntingYardExt for Vec<Token> {
 
         for token in self {
             match token {
-                Token::Value(_) => out_stack.push(token),
-                Token::Operator(_) | Token::UnaryOp(_) => {
+                Token::Value(_) | Token::Keep(_) => out_stack.push(token),
+                Token::Operator(_, _) | Token::UnaryMod(_) => {
                     while let Some(op) = op_stack.pop_if(|x| x.get_order() > token.get_order()) {
                         out_stack.push(op);
                     }
@@ -203,16 +279,17 @@ impl ShuntingYardExt for Vec<Token> {
 impl Token {
     const fn get_order(&self) -> i16 {
         match self {
-            Self::Operator(op) => match op {
+            // UnaryOp order is subject to change, but must be higher than d &
+            // the other standard math operators
+            Self::Operator(_, 1) => 10,
+            Self::Operator(op, _) => match op {
                 '+' | '-' => 1,
                 '*' | '/' => 2,
                 '^' => 3,
                 'd' => 4,
                 _ => -1,
             },
-            // UnaryOp order is subject to change, but must be higher than d &
-            // the other standard math operators
-            Self::UnaryOp(_) => 10,
+            Self::Keep(_) => 5,
             _ => -1,
         }
     }
@@ -227,7 +304,7 @@ const fn get_value(input: Option<&Token>, default: i64) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Dice, ShuntingYardExt, Token};
+    use crate::{Dice, Keep, ShuntingYardExt, Token};
 
     #[test]
     fn test_tokenization() {
@@ -236,7 +313,7 @@ mod tests {
             Ok(Dice(Vec::from([
                 Token::Value(1),
                 Token::Value(10),
-                Token::Operator('d'),
+                Token::Operator('d', 2),
             ])))
         );
         assert_eq!(
@@ -244,7 +321,7 @@ mod tests {
             Ok(Dice(Vec::from([
                 Token::Value(1),
                 Token::Value(20),
-                Token::Operator('d'),
+                Token::Operator('d', 2),
             ])))
         );
         assert_eq!(
@@ -252,41 +329,43 @@ mod tests {
             Ok(Dice(Vec::from([
                 Token::Value(1),
                 Token::Value(20),
-                Token::Operator('d'),
+                Token::Operator('d', 2),
                 Token::Value(1),
-                Token::Operator('+'),
+                Token::Operator('+', 2),
             ])))
         );
         assert_eq!(
             Dice::try_from("-1+2d4*(5-1)"),
             Ok(Dice(Vec::from([
                 Token::Value(1),
-                Token::UnaryOp('-'),
+                Token::Operator('-', 1),
                 Token::Value(2),
                 Token::Value(4),
-                Token::Operator('d'),
+                Token::Operator('d', 2),
                 Token::Value(5),
                 Token::Value(1),
-                Token::Operator('-'),
-                Token::Operator('*'),
-                Token::Operator('+'),
+                Token::Operator('-', 2),
+                Token::Operator('*', 2),
+                Token::Operator('+', 2),
             ])))
         );
         assert_eq!(
             Dice::try_from("d10-1+(-1)"),
             Ok(Dice(Vec::from([
                 Token::Value(10),
-                Token::UnaryOp('d'),
+                Token::Operator('d', 1),
                 Token::Value(1),
                 Token::Value(1),
-                Token::UnaryOp('-'),
-                Token::Operator('+'),
-                Token::Operator('-'),
+                Token::Operator('-', 1),
+                Token::Operator('+', 2),
+                Token::Operator('-', 2),
             ])))
         );
         assert_eq!(
             Dice::try_from("d20"),
-            Ok(Dice(Vec::from([Token::Value(20), Token::UnaryOp('d'),])))
+            Ok(Dice(Vec::from(
+                [Token::Value(20), Token::Operator('d', 1),]
+            )))
         );
     }
 
@@ -305,32 +384,33 @@ mod tests {
     #[test]
     fn test_shunting_yard() {
         assert_eq!(
-            Vec::from([Token::Value(1), Token::Operator('d'), Token::Value(10),]).shunting_yard(),
-            Vec::from([Token::Value(1), Token::Value(10), Token::Operator('d'),])
+            Vec::from([Token::Value(1), Token::Operator('d', 2), Token::Value(10),])
+                .shunting_yard(),
+            Vec::from([Token::Value(1), Token::Value(10), Token::Operator('d', 2),])
         );
         assert_eq!(
             Vec::from([
                 Token::Value(2),
-                Token::Operator('d'),
+                Token::Operator('d', 2),
                 Token::Value(6),
-                Token::Operator('+'),
+                Token::Operator('+', 2),
                 Token::Value(1),
-                Token::Operator('d'),
+                Token::Operator('d', 2),
                 Token::Value(4),
-                Token::Operator('-'),
+                Token::Operator('-', 2),
                 Token::Value(2),
             ])
             .shunting_yard(),
             Vec::from([
                 Token::Value(2),
                 Token::Value(6),
-                Token::Operator('d'),
+                Token::Operator('d', 2),
                 Token::Value(1),
                 Token::Value(4),
-                Token::Operator('d'),
+                Token::Operator('d', 2),
                 Token::Value(2),
-                Token::Operator('-'),
-                Token::Operator('+'),
+                Token::Operator('-', 2),
+                Token::Operator('+', 2),
             ])
         );
         assert_eq!(
@@ -338,8 +418,8 @@ mod tests {
             Dice(Vec::from([
                 Token::Value(5),
                 Token::Value(6),
-                Token::UnaryOp('d'),
-                Token::Operator('*'),
+                Token::Operator('d', 1),
+                Token::Operator('*', 2),
             ]))
         );
     }
@@ -348,14 +428,14 @@ mod tests {
         assert_eq!(
             Vec::from([
                 Token::Value(1),
-                Token::Operator('d'),
+                Token::Operator('d', 2),
                 Token::Value(4),
-                Token::Operator('*'),
+                Token::Operator('*', 2),
                 Token::OpenParenthesis,
                 Token::Value(5),
-                Token::Operator('-'),
+                Token::Operator('-', 2),
                 Token::Value(1),
-                Token::Operator('d'),
+                Token::Operator('d', 2),
                 Token::Value(4),
                 Token::CloseParenthesis,
             ])
@@ -363,29 +443,29 @@ mod tests {
             Vec::from([
                 Token::Value(1),
                 Token::Value(4),
-                Token::Operator('d'),
+                Token::Operator('d', 2),
                 Token::Value(5),
                 Token::Value(1),
                 Token::Value(4),
-                Token::Operator('d'),
-                Token::Operator('-'),
-                Token::Operator('*'),
+                Token::Operator('d', 2),
+                Token::Operator('-', 2),
+                Token::Operator('*', 2),
             ])
         );
         assert_eq!(
             Vec::from([
                 Token::OpenParenthesis,
                 Token::Value(1),
-                Token::Operator('d'),
+                Token::Operator('d', 2),
                 Token::Value(4),
                 Token::CloseParenthesis,
-                Token::Operator('*'),
+                Token::Operator('*', 2),
                 Token::OpenParenthesis,
                 Token::OpenParenthesis,
                 Token::Value(5),
-                Token::Operator('-'),
+                Token::Operator('-', 2),
                 Token::Value(1),
-                Token::Operator('d'),
+                Token::Operator('d', 2),
                 Token::Value(4),
                 Token::CloseParenthesis,
                 Token::CloseParenthesis,
@@ -394,23 +474,23 @@ mod tests {
             Vec::from([
                 Token::Value(1),
                 Token::Value(4),
-                Token::Operator('d'),
+                Token::Operator('d', 2),
                 Token::Value(5),
                 Token::Value(1),
                 Token::Value(4),
-                Token::Operator('d'),
-                Token::Operator('-'),
-                Token::Operator('*'),
+                Token::Operator('d', 2),
+                Token::Operator('-', 2),
+                Token::Operator('*', 2),
             ])
         );
         assert_eq!(
             Vec::from([
                 Token::Value(3),
-                Token::Operator('*'),
+                Token::Operator('*', 2),
                 Token::OpenParenthesis,
-                Token::UnaryOp('d'),
+                Token::Operator('d', 1),
                 Token::Value(6),
-                Token::Operator('+'),
+                Token::Operator('+', 2),
                 Token::Value(4),
                 Token::CloseParenthesis,
             ])
@@ -418,10 +498,10 @@ mod tests {
             Vec::from([
                 Token::Value(3),
                 Token::Value(6),
-                Token::UnaryOp('d'),
+                Token::Operator('d', 1),
                 Token::Value(4),
-                Token::Operator('+'),
-                Token::Operator('*'),
+                Token::Operator('+', 2),
+                Token::Operator('*', 2),
             ])
         );
     }
@@ -432,20 +512,43 @@ mod tests {
             Dice::try_from("-1+2d4*(5-1)").unwrap(),
             Dice(Vec::from([
                 Token::Value(1),
-                Token::UnaryOp('-'),
+                Token::Operator('-', 1),
                 Token::Value(2),
                 Token::Value(4),
-                Token::Operator('d'),
+                Token::Operator('d', 2),
                 Token::Value(5),
                 Token::Value(1),
-                Token::Operator('-'),
-                Token::Operator('*'),
-                Token::Operator('+'),
+                Token::Operator('-', 2),
+                Token::Operator('*', 2),
+                Token::Operator('+', 2),
             ]))
         );
         assert_eq!(
             Dice::try_from("d20").unwrap(),
-            Dice(Vec::from([Token::Value(20), Token::UnaryOp('d'),]))
+            Dice(Vec::from([Token::Value(20), Token::Operator('d', 1),]))
+        );
+    }
+
+    #[test]
+    fn test_dice_from_keep_notation() {
+        assert_eq!(
+            Dice::try_from("2d20kh").unwrap(),
+            Dice(Vec::from([
+                Token::Value(2),
+                Token::Value(20),
+                Token::Keep(Keep::High(1)),
+                Token::Operator('d', 2),
+            ]))
+        );
+
+        assert_eq!(
+            Dice::try_from("2d20kl").unwrap(),
+            Dice(Vec::from([
+                Token::Value(2),
+                Token::Value(20),
+                Token::Keep(Keep::Low(1)),
+                Token::Operator('d', 2),
+            ]))
         );
     }
 
@@ -479,12 +582,53 @@ mod tests {
     }
 
     #[test]
-    fn test_do_operation() {
-        assert!(Dice::do_operation(vec![Token::Value(1), Token::Value(4)], 'd') <= Some(4));
-        assert!(Dice::do_operation(vec![Token::Value(1), Token::Value(4)], 'd') >= Some(1));
-        assert!(Dice::do_operation(vec![Token::Value(20)], 'd') >= Some(1));
-        assert!(Dice::do_operation(vec![Token::Value(20)], 'd') <= Some(20));
+    fn test_roll_keep_notation() {
+        let test_dice = Dice::try_from("2d20kh").unwrap();
+        let test_roll = &test_dice.roll();
+        assert!(
+            *test_roll >= [Token::Value(1)].to_vec() && *test_roll <= [Token::Value(20)].to_vec()
+        );
 
+        let test_dice = Dice::try_from("2d20kl").unwrap();
+        let test_roll = &test_dice.roll();
+        assert!(
+            *test_roll >= [Token::Value(1)].to_vec() && *test_roll <= [Token::Value(20)].to_vec()
+        );
+
+        let test_dice = Dice::try_from("2d20k(1d4)h").unwrap();
+        let test_tokens = Dice(vec![
+            Token::Value(2),
+            Token::Value(20),
+            Token::Value(1),
+            Token::Value(4),
+            Token::Operator('d', 2),
+            Token::Operator('h', 1),
+            Token::Operator('d', 2),
+        ]);
+        assert_eq!(test_dice, test_tokens);
+        assert_eq!(test_dice.roll().len(), 1);
+    }
+
+    #[test]
+    fn test_dice_operation() {
+        assert!(
+            Dice::dice_operation(
+                vec![Token::Value(1), Token::Value(4)],
+                &Token::Keep(Keep::All)
+            ) <= Some(4)
+        );
+        assert!(
+            Dice::dice_operation(
+                vec![Token::Value(1), Token::Value(4)],
+                &Token::Keep(Keep::All)
+            ) >= Some(1)
+        );
+        assert!(Dice::dice_operation(vec![Token::Value(20)], &Token::Keep(Keep::All)) >= Some(1));
+        assert!(Dice::dice_operation(vec![Token::Value(20)], &Token::Keep(Keep::All)) <= Some(20));
+    }
+
+    #[test]
+    fn test_do_operation() {
         assert_eq!(
             Dice::do_operation(vec![Token::Value(2), Token::Value(2)], '*'),
             Some(4)
@@ -517,8 +661,8 @@ mod tests {
     }
 
     #[test]
-    fn test_do_operation_d_unary() {
-        let test_op = Dice::do_operation(vec![Token::Value(20)], 'd');
+    fn test_dice_operation_unary() {
+        let test_op = Dice::dice_operation(vec![Token::Value(20)], &Token::Keep(Keep::All));
         assert!(test_op > Some(0) && test_op < Some(21));
     }
 }

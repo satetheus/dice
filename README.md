@@ -34,6 +34,9 @@ This program supports basic [dice notation](https://en.wikipedia.org/wiki/Dice_n
  - `dice (1d10)d(1d10)` will "roll" 1-10 dice with 1-10 sides (all dice will have the same number of sides).
  - `dice 1d10*1d10` will "roll" 2 dice with 10 sides each & multiply them together.
  - `dice 1d20/2` will "roll" 1 dice & divide the result by 2, ignoring remainders.
+ - `dice 2d20kh` will "roll" 2 dice & keep the highest of the 2.
+ - `dice 2d20kl` will "roll" 2 dice & keep the lowest of the 2.
+ - `dice 3d20k2l` will "roll" 3 dice & keep the 2 lowest of the 3.
 
 ### Supported Symbols:
 | Symbol | description                                                                                          | example                               |
@@ -44,12 +47,14 @@ This program supports basic [dice notation](https://en.wikipedia.org/wiki/Dice_n
 |  *   | Indicates a multiplication. Numbers required before & after it.                                        | `dice 5*2d20` or `dice 1d10*1d10`     |
 |  /   | Indicates a division. Numbers required before & after it. Does not consider remainders, so 1/2 = 0.    | `dice 10d4/2` or `dice 10/1d10`       |
 |  ()  | Indicates whatever is inside should be done first, regardless of sequence priority.                    | `dice (5*30/10)d4` or `dice (1+2)*d6` |
+|  h   | Indicates keep notation with highest set. Must be preceded by a 'k' or a number.                       | `dice 2d20kh` or `dice 3d20k2h`       |
+|  l   | Indicates keep notation with lowest set. Must be preceded by a 'k' or a number.                        | `dice 2d20kl` or `dice 3d20k2l`       |
 
 
 ### Roadmap:
 | Version | Additions                                                                                           |
 |---------|-----------------------------------------------------------------------------------------------------|
-| 0.4.0   | 'k' notation, which can be used to roll with advantage & disadvantage. Example: "2d20kh" & "2d20kl" |
+| 0.4.5   | add more thorough testing framework & the `--verbose` flag                                          |
 | 0.5.0   | ',' notation, allowing multiple separated rolls. Example: "1d10,1d20"                               |
 | 0.6.0   | 'c' notation, allowing display of count number of times each side was rolled. Example: "10d10c"     |
 | 0.7.0   | '{}' notation, allowing custom symbols for dice sides. Example: "1d{' ','-','+'}" (fate dice)       |
